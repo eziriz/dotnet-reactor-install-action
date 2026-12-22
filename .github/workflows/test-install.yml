@@ -46,8 +46,10 @@ jobs:
       - name: Install with a synthetic Base64 license
         if: matrix.os == 'ubuntu-latest'
         uses: ./
+        env:
+          REACTOR_VERSION: ${{ matrix.version }}
         with:
-          version: ${{ matrix.version }}
+          version: '$REACTOR_VERSION'
           license: 'cmVhY3Rvcg=='
 
       - name: Verify the decoded file and record the first installation
@@ -93,16 +95,19 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           FIRST_ROOT: ${{ steps.licensed.outputs.root }}
+          TEST_VERSION: ${{ matrix.version }}
         run: |
           test "$FIRST_ROOT" != "$DOTNETREACTORROOT"
           cp "$FIRST_ROOT/license.v3lic" "$RUNNER_TEMP/test license.license"
+          echo "DNR_TEST_BASE=${TEST_VERSION%.*}" >> "$GITHUB_ENV"
+          echo "DNR_TEST_REVISION=${TEST_VERSION##*.}" >> "$GITHUB_ENV"
 
       - name: Install with a license file
         if: matrix.os == 'ubuntu-latest'
         uses: ./
         with:
-          version: ${{ matrix.version }}
-          license: '${{ runner.temp }}/test license.license'
+          version: '${DNR_TEST_BASE}.$DNR_TEST_REVISION'
+          license: '${RUNNER_TEMP}/test license.license'
 
       - name: Verify the copied license
         if: matrix.os == 'ubuntu-latest'
