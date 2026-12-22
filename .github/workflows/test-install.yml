@@ -1,4 +1,4 @@
-name: Test .NET Reactor Run
+name: Test .NET Reactor Installation
 
 on:
   workflow_dispatch:
@@ -7,55 +7,77 @@ permissions:
   contents: read
 
 jobs:
-  test-run:
+  test-install:
     name: ${{ matrix.os }} / ${{ matrix.version }}
-    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15-intel]
-        version: [automatic, '7.7.5.0']
+        os:
+          - windows-latest
+          - ubuntu-latest
+          - macos-15
+          - macos-15-intel
+        version: ['7.7.5.0', '7.7.1.0-r1']
         include:
-          # Only the Install action selects the native package on Apple Silicon.
-          - os: macos-15
+          - os: ubuntu-24.04-arm
             version: '7.7.5.0'
 
+    runs-on: ${{ matrix.os }}
+
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      - name: Try an older release on Linux ARM64
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        id: unsupported
+        continue-on-error: true
+        uses: ./
+        with:
+          version: '7.7.2.0'
+
+      - name: Verify that the older release was rejected
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: test "${{ steps.unsupported.outcome }}" = failure
+
+      - name: Install with a synthetic Base64 license
+        if: matrix.os == 'ubuntu-latest'
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+          license: 'cmVhY3Rvcg=='
+
+      - name: Verify the decoded file and record the first installation
+        if: matrix.os == 'ubuntu-latest'
+        id: licensed
+        run: |
+          printf 'reactor' | cmp - "$DOTNETREACTORROOT/license.v3lic"
+          printf 'root=%s\n' "$DOTNETREACTORROOT" >> "$GITHUB_OUTPUT"
+
       - name: Install .NET Reactor
-        if: matrix.version != 'automatic'
-        uses: eziriz/dotnet-reactor-install-action@v1
+        uses: ./
         with:
           version: ${{ matrix.version }}
 
-      - name: Record the installed location
-        if: matrix.version != 'automatic'
-        shell: bash
-        run: echo "INSTALLED_ROOT=${DOTNETREACTORROOT:?}" >> "$GITHUB_ENV"
-
-      - name: Start .NET Reactor
-        uses: ./
-        with:
-          additional_arguments: '-help'
-
-      - name: Verify the executable and architecture
+      - name: Verify installation
         shell: bash
         run: |
-          test -n "$DOTNETREACTORROOT"
-          if [[ -n "$INSTALLED_ROOT" ]]; then
-            test "$DOTNETREACTORROOT" = "$INSTALLED_ROOT"
-          fi
+          temp_root="$(cd "$RUNNER_TEMP" && pwd)"
+          [[ "$DOTNETREACTORROOT" == "$temp_root/"* ]]
+          test -d "$DOTNETREACTORROOT"
+          test ! -e "$DOTNETREACTORROOT/license.v3lic"
+          echo "Installed to: $DOTNETREACTORROOT"
 
+      - name: Verify executable architecture and start .NET Reactor without a license
+        shell: bash
+        run: |
           exe="$DOTNETREACTORROOT/dotNET_Reactor"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             exe="$exe.Console.exe"
           fi
-          test -s "$exe"
-          test -x "$exe"
 
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Windows-X64) file -b "$exe" | grep 'x86-64' ;;
@@ -65,3 +87,23 @@ jobs:
             macOS-ARM64) lipo -archs "$exe" | grep -w arm64 ;;
             *) echo "Unexpected platform: $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
+          "$exe" -help
+
+      - name: Verify isolation and prepare a license file
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          FIRST_ROOT: ${{ steps.licensed.outputs.root }}
+        run: |
+          test "$FIRST_ROOT" != "$DOTNETREACTORROOT"
+          cp "$FIRST_ROOT/license.v3lic" "$RUNNER_TEMP/test license.license"
+
+      - name: Install with a license file
+        if: matrix.os == 'ubuntu-latest'
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+          license: '${{ runner.temp }}/test license.license'
+
+      - name: Verify the copied license
+        if: matrix.os == 'ubuntu-latest'
+        run: cmp "$RUNNER_TEMP/test license.license" "$DOTNETREACTORROOT/license.v3lic"
