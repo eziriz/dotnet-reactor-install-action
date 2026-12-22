@@ -7,7 +7,7 @@ branding:
 
 inputs:
   version:
-    description: 'Specify the .NET Reactor version to install.'
+    description: 'Specify the four-part version without a leading v, e.g. 7.7.5.0. Linux ARM64 requires 7.7.5.0 or later.'
     required: true
   license:
     description: 'Provide the .NET Reactor license as either a file path or a base64-encoded string. If no license is defined .NET Reactor runs as demo version.'
@@ -20,12 +20,13 @@ runs:
       shell: bash
       env:
         REACTOR_RELEASE_REPO: eziriz/dotnet-reactor-releases
+        REACTOR_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
 
-        version="${{ inputs.version }}"
-        if [[ -z "$version" || "$version" == "latest" ]]; then
-          echo "ERROR: inputs.version is required and 'latest' is not supported. Set an explicit version (e.g., 7.5.0.0)."
+        version="$REACTOR_VERSION"
+        if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+){3}(-r[0-9]+)?$ ]]; then
+          echo "::error title=Invalid .NET Reactor version::Specify all four version numbers without a leading v, e.g. 7.7.5.0 or 7.7.1.0-r1."
           exit 1
         fi
 
@@ -46,6 +47,7 @@ runs:
         #      - <os-or-arch>_<base-version>.zip
         #      - <os-or-arch>_<base-version>.zip.sha256
         #      - <os-or-arch>_<base-version>.zip.sha256.sig
+        #    Linux ARM64 requires the native linux_arm64 package introduced in v7.7.5.0.
         #    On macOS ARM64, the native macos_arm64 package is used from v7.7.0.0.
         #    For older releases, the existing macos package is used (architecture ignored).
         #    Revision tags (e.g., v7.7.1.0-r1) use base-version asset names.
@@ -64,20 +66,23 @@ runs:
 
         os_name="$(echo "${RUNNER_OS}" | tr '[:upper:]' '[:lower:]')"
 
-        # Strip a revision suffix only for asset selection, not for the release tag.
-        # For example, v7.7.1.0-r1 contains assets named *_7_7_1_0.zip.
-        base_version="$(echo "$version" | sed -E 's/-r[0-9]+$//')"
+        # Asset filenames omit the optional -rN suffix from the release tag.
+        base_version="${version%-r*}"
+        IFS=. read -r major minor build _ <<< "$base_version"
 
-        # Native Apple Silicon packages are available starting with 7.7.0.0.
-        # Older releases retain the original macos package name, even on ARM64.
         asset_os="$os_name"
-        if [[ "$RUNNER_OS" == "macOS" && "${RUNNER_ARCH:-}" == "ARM64" ]]; then
-          if [[ "$base_version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
-            major="${BASH_REMATCH[1]}"
-            minor="${BASH_REMATCH[2]}"
-            if (( 10#$major > 7 || (10#$major == 7 && 10#$minor >= 7) )); then
-              asset_os="macos_arm64"
-            fi
+        if [[ "$RUNNER_OS" == "Linux" && "${RUNNER_ARCH:-}" == "ARM64" ]]; then
+          if (( 10#$major < 7 ||
+                (10#$major == 7 && 10#$minor < 7) ||
+                (10#$major == 7 && 10#$minor == 7 && 10#$build < 5) )); then
+            echo "::error title=Unsupported .NET Reactor version::Linux ARM64 requires .NET Reactor 7.7.5.0 or later. For version $version, use a Linux x64 runner."
+            exit 1
+          fi
+          asset_os="linux_arm64"
+        elif [[ "$RUNNER_OS" == "macOS" && "${RUNNER_ARCH:-}" == "ARM64" ]]; then
+          # Older releases retain the original macos package name on Apple Silicon.
+          if (( 10#$major > 7 || (10#$major == 7 && 10#$minor >= 7) )); then
+            asset_os="macos_arm64"
           fi
         fi
 
