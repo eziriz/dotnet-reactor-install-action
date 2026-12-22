@@ -1,55 +1,67 @@
-
-name: Test .NET Reactor Installation
+name: Test .NET Reactor Run
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  test-install:
+  test-run:
+    name: ${{ matrix.os }} / ${{ matrix.version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - windows-latest
-          - ubuntu-latest
-          - macos-15
-          - macos-15-intel
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15-intel]
+        version: [automatic, '7.7.5.0']
         include:
-          - os: ubuntu-24.04-arm
+          # Only the Install action selects the native package on Apple Silicon.
+          - os: macos-15
             version: '7.7.5.0'
 
-    runs-on: ${{ matrix.os }}
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Try an older release on Linux ARM64
-        if: runner.os == 'Linux' && runner.arch == 'ARM64'
-        id: unsupported
-        continue-on-error: true
-        uses: ./
+      - uses: actions/checkout@v6
         with:
-          version: '7.7.2.0'
-
-      - name: Verify that the older release was rejected
-        if: runner.os == 'Linux' && runner.arch == 'ARM64'
-        run: test "${{ steps.unsupported.outcome }}" = failure
+          persist-credentials: false
 
       - name: Install .NET Reactor
+        if: matrix.version != 'automatic'
+        uses: eziriz/dotnet-reactor-install-action@v1
+        with:
+          version: ${{ matrix.version }}
+
+      - name: Record the installed location
+        if: matrix.version != 'automatic'
+        shell: bash
+        run: echo "INSTALLED_ROOT=${DOTNETREACTORROOT:?}" >> "$GITHUB_ENV"
+
+      - name: Start .NET Reactor
         uses: ./
         with:
-          version: ${{ matrix.version || '7.7.1.0-r1' }}
+          additional_arguments: '-help'
 
-      - name: Verify installation
+      - name: Verify the executable and architecture
         shell: bash
         run: |
           test -n "$DOTNETREACTORROOT"
-          test -d "$DOTNETREACTORROOT"
-          echo "Installed to: $DOTNETREACTORROOT"
-          ls -la "$DOTNETREACTORROOT"
+          if [[ -n "$INSTALLED_ROOT" ]]; then
+            test "$DOTNETREACTORROOT" = "$INSTALLED_ROOT"
+          fi
 
-      - name: Verify the Linux ARM64 executable
-        if: runner.os == 'Linux' && runner.arch == 'ARM64'
-        run: readelf -h "$DOTNETREACTORROOT/dotNET_Reactor" | grep -qw AArch64
+          exe="$DOTNETREACTORROOT/dotNET_Reactor"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            exe="$exe.Console.exe"
+          fi
+          test -s "$exe"
+          test -x "$exe"
 
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Windows-X64) file -b "$exe" | grep 'x86-64' ;;
+            Linux-X64)   readelf -h "$exe" | grep 'X86-64' ;;
+            Linux-ARM64) readelf -h "$exe" | grep 'AArch64' ;;
+            macOS-X64)   lipo -archs "$exe" | grep -w x86_64 ;;
+            macOS-ARM64) lipo -archs "$exe" | grep -w arm64 ;;
+            *) echo "Unexpected platform: $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
