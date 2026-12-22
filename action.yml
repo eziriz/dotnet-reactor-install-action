@@ -110,12 +110,10 @@ runs:
         sha_url="${base_url}/${sha_asset}"
         sig_url="${base_url}/${sig_asset}"
 
-        # Skip if already extracted
-        if [[ -f "$extract_dir/$exe_name" ]]; then
-          echo "${extract_dir}/${exe_name} already exists; skipping download."
-          echo "DOTNETREACTORROOT=$PWD/${extract_dir}" >> "$GITHUB_ENV"
-          exit 0
-        fi
+        # Use a fresh directory for every install, including repeated calls in one job.
+        cd -- "${RUNNER_TEMP:?}"
+        work_dir="$(mktemp -d ./dotnet-reactor.XXXXXXXX)"
+        cd -- "$work_dir"
 
         echo "Downloading $zip_asset from $zip_url..."
         curl -fsSL -L "$zip_url" -o dotNetReactor.zip
@@ -132,7 +130,7 @@ runs:
         # -----------------------------------------------------------------------
         PUBKEY_PEM_ESCAPED='-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1lCzXS6WKDkBgHVi2qCv\nEWfwHTfyhy6f7wDLDNaO7yAnX7HF5B3AWMpz6cZBw635wWItVemNa6Yvvs99yY/I\n5O9ZUCVSls3FXKBPfIWImih1gNy7qdNE0poKGCcZ6VG9pz8ZRVHoLvKk+Vcjjz2f\noQ9I+A8DdQ1OO+P2QD17Msg9ezh3xfwA5B9KFhvxoWlYQhKtspzsjma2ng9t477u\nizzOn/Hf8LGRHEt3D9k9wDknff+v8R/CW7jpE6OTK3H9fbYkmoFufQ5834ePAw7d\nRSewkAk3cRMIyAm8dNV6Ba8GDMm1soW6z1TSYLiRJ2ufEQLu8lNe/ep7VGwk+T2u\ncQIDAQAB\n-----END PUBLIC KEY-----\n'
 
-        pubkey_file="$(mktemp)"
+        pubkey_file="$(mktemp ./pubkey.XXXXXXXX)"
         trap 'rm -f "$pubkey_file"' EXIT
         printf '%b' "$PUBKEY_PEM_ESCAPED" > "$pubkey_file"
 
@@ -171,10 +169,12 @@ runs:
 
     - name: Configure License
       shell: bash
+      env:
+        REACTOR_LICENSE: ${{ inputs.license }}
       run: |
         set -euo pipefail
 
-        if [[ -z "${{ inputs.license }}" ]]; then
+        if [[ -z "$REACTOR_LICENSE" ]]; then
           exit 0
         fi
 
@@ -186,9 +186,11 @@ runs:
           fi
         }
 
-        if echo "${{ inputs.license }}" | grep -Eq '(\.license|\.v3lic)$'; then
-          cp "${{ inputs.license }}" "${{ env.DOTNETREACTORROOT }}/license.v3lic"
+        export -n REACTOR_LICENSE
+        umask 077
+        if [[ "$REACTOR_LICENSE" == *.license || "$REACTOR_LICENSE" == *.v3lic ]]; then
+          cp -- "$REACTOR_LICENSE" "$DOTNETREACTORROOT/license.v3lic"
         else
-          echo "${{ inputs.license }}" | b64decode > "${{ env.DOTNETREACTORROOT }}/license.v3lic"
+          printf '%s' "$REACTOR_LICENSE" | tr -d '\r\n' | b64decode > "$DOTNETREACTORROOT/license.v3lic"
         fi
 
