@@ -20,11 +20,11 @@ runs:
       shell: bash
       env:
         REACTOR_RELEASE_REPO: eziriz/dotnet-reactor-releases
-        REACTOR_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
 
-        version="$REACTOR_VERSION"
+        # Preserve v1.2.0 Bash expansion. Only use trusted version inputs.
+        version="${{ inputs.version }}"
         if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+){3}(-r[0-9]+)?$ ]]; then
           echo "::error title=Invalid .NET Reactor version::Specify all four version numbers without a leading v, e.g. 7.7.5.0 or 7.7.1.0-r1."
           exit 1
@@ -170,12 +170,30 @@ runs:
     - name: Configure License
       shell: bash
       env:
-        REACTOR_LICENSE: ${{ inputs.license }}
+        DNR_INSTALL_LICENSE_INPUT: ${{ inputs.license }}
       run: |
         set -euo pipefail
 
-        if [[ -z "$REACTOR_LICENSE" ]]; then
+        if [[ -z "$DNR_INSTALL_LICENSE_INPUT" ]]; then
           exit 0
+        fi
+
+        # Resolve one variable, optionally followed by a literal path.
+        export -n DNR_INSTALL_LICENSE_INPUT REACTOR_LICENSE
+        _dnr_ref='^\$([A-Za-z_][A-Za-z0-9_]*|\{([A-Za-z_][A-Za-z0-9_]*)\})([/\\].*)?$'
+        if [[ $DNR_INSTALL_LICENSE_INPUT =~ $_dnr_ref ]]; then
+          _dnr_name="${BASH_REMATCH[2]:-${BASH_REMATCH[1]}}"
+          REACTOR_LICENSE="${!_dnr_name:-}"
+          if [[ -z "${REACTOR_LICENSE//[[:space:]]/}" ]]; then
+            echo "::error::The referenced license variable is missing or empty."
+            exit 1
+          fi
+          REACTOR_LICENSE+="${BASH_REMATCH[3]:-}"
+        elif [[ $DNR_INSTALL_LICENSE_INPUT == '$'* ]]; then
+          echo "::error::Unsupported license variable syntax."
+          exit 1
+        else
+          REACTOR_LICENSE="$DNR_INSTALL_LICENSE_INPUT"
         fi
 
         b64decode() {
@@ -186,11 +204,15 @@ runs:
           fi
         }
 
-        export -n REACTOR_LICENSE
         umask 077
+        # Publish the license only after a complete copy or decode.
+        _dnr_pending="${DOTNETREACTORROOT:?}/license.v3lic.tmp"
+        trap 'rm -f -- "$_dnr_pending"' EXIT
         if [[ "$REACTOR_LICENSE" == *.license || "$REACTOR_LICENSE" == *.v3lic ]]; then
-          cp -- "$REACTOR_LICENSE" "$DOTNETREACTORROOT/license.v3lic"
+          cp -- "$REACTOR_LICENSE" "$_dnr_pending"
         else
-          printf '%s' "$REACTOR_LICENSE" | tr -d '\r\n' | b64decode > "$DOTNETREACTORROOT/license.v3lic"
+          printf '%s' "$REACTOR_LICENSE" | tr -d '\r\n' | b64decode > "$_dnr_pending"
         fi
+        mv -f -- "$_dnr_pending" "$DOTNETREACTORROOT/license.v3lic"
+        trap - EXIT
 
