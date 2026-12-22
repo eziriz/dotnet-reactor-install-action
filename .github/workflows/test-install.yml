@@ -14,6 +14,9 @@ jobs:
           - ubuntu-latest
           - macos-15
           - macos-15-intel
+        include:
+          - os: ubuntu-24.04-arm
+            version: '7.7.5.0'
 
     runs-on: ${{ matrix.os }}
 
@@ -21,10 +24,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
+      - name: Try an older release on Linux ARM64
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        id: unsupported
+        continue-on-error: true
+        uses: ./
+        with:
+          version: '7.7.2.0'
+
+      - name: Verify that the older release was rejected
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: test "${{ steps.unsupported.outcome }}" = failure
+
       - name: Install .NET Reactor
         uses: ./
         with:
-          version: '7.7.1.0-r1'
+          version: ${{ matrix.version || '7.7.1.0-r1' }}
 
       - name: Verify installation
         shell: bash
@@ -33,3 +48,8 @@ jobs:
           test -d "$DOTNETREACTORROOT"
           echo "Installed to: $DOTNETREACTORROOT"
           ls -la "$DOTNETREACTORROOT"
+
+      - name: Verify the Linux ARM64 executable
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: readelf -h "$DOTNETREACTORROOT/dotNET_Reactor" | grep -qw AArch64
+
